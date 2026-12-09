@@ -491,7 +491,8 @@ input, textarea, button, select {
 /* ── Chat ───────────────────────────────────────────────────────── */
 #chat-system-bar {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: 8px;
   padding: 8px 12px;
   background: var(--bg-3);
@@ -502,12 +503,68 @@ input, textarea, button, select {
 }
 
 #system-prompt {
-  flex: 1;
-  background: none;
-  border: none;
+  width: 100%;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
   outline: none;
   color: var(--text);
+  font-family: inherit;
   font-size: 12px;
+  padding: 6px 8px;
+  resize: vertical;
+  min-height: 34px;
+  max-height: 260px;
+}
+#system-prompt:focus { border-color: var(--amber-dim); }
+
+.bar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.btn-xs { padding: 3px 8px; font-size: 10px; }
+
+#prompt-select, #think-level {
+  background: none;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius);
+  color: var(--muted-2);
+  padding: 3px 8px;
+  outline: none;
+  cursor: pointer;
+  font-size: 11px;
+  max-width: 180px;
+}
+#prompt-select option, #think-level option { background: var(--bg-3); }
+
+/* thought block */
+.thought {
+  background: var(--bg-3);
+  border: 1px dashed var(--border-2);
+  border-radius: var(--radius-lg);
+  padding: 6px 12px;
+  font-size: 11px;
+  color: var(--muted-2);
+}
+.thought summary {
+  cursor: pointer;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--muted-2);
+}
+.thought summary:hover { color: var(--amber); }
+.thought-body {
+  margin-top: 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.6;
+  font-style: italic;
+  max-height: 320px;
+  overflow-y: auto;
 }
 
 /* separator between system prompt and skill selector */
@@ -1271,3 +1328,152 @@ canvas { display: block; width: 100% !important; }
 }
 
 .modal-error.hidden { display: none; }
+
+/* ── Markdown nelle risposte ────────────────────────────────────── */
+.msg-body.md { white-space: normal; }
+.msg-body.md > :first-child { margin-top: 0; }
+.msg-body.md > :last-child { margin-bottom: 0; }
+.msg-body.md p { margin: 0 0 10px; }
+.msg-body.md h1, .msg-body.md h2, .msg-body.md h3,
+.msg-body.md h4, .msg-body.md h5, .msg-body.md h6 {
+  margin: 16px 0 8px;
+  line-height: 1.3;
+  color: var(--text-bright);
+  font-weight: 600;
+}
+.msg-body.md h1 { font-size: 20px; }
+.msg-body.md h2 { font-size: 17px; border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+.msg-body.md h3 { font-size: 15px; }
+.msg-body.md h4, .msg-body.md h5, .msg-body.md h6 { font-size: 13px; color: var(--amber-bright); }
+.msg-body.md ul, .msg-body.md ol { margin: 0 0 10px; padding-left: 22px; }
+.msg-body.md li { margin: 3px 0; }
+.msg-body.md li > ul, .msg-body.md li > ol { margin: 3px 0; }
+.msg-body.md strong { color: var(--text-bright); font-weight: 600; }
+.msg-body.md a { color: var(--blue); text-decoration: underline; text-underline-offset: 2px; }
+.msg-body.md a:hover { color: var(--amber); }
+.msg-body.md del { color: var(--muted-2); }
+.msg-body.md hr { border: none; border-top: 1px solid var(--border-2); margin: 14px 0; }
+.msg-body.md blockquote {
+  margin: 0 0 10px;
+  padding: 6px 12px;
+  border-left: 3px solid var(--border-2);
+  background: var(--bg-3);
+  color: var(--text-dim);
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+
+.msg-body.md pre.md-code {
+  margin: 0 0 10px;
+  background: var(--bg);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.md-code-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4px 10px;
+  background: var(--bg-3);
+  border-bottom: 1px solid var(--border);
+  font-size: 10px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+}
+.md-copy {
+  background: none;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius);
+  color: var(--text-dim);
+  padding: 1px 8px;
+  font-size: 10px;
+  cursor: pointer;
+  text-transform: uppercase;
+}
+.md-copy:hover { border-color: var(--amber); color: var(--amber); }
+.msg-body.md pre.md-code code {
+  display: block;
+  white-space: pre;
+  overflow-x: auto;
+  padding: 10px 12px;
+  background: none;
+  border: none;
+  border-radius: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+.md-table-wrap { overflow-x: auto; margin: 0 0 10px; }
+.msg-body.md table { border-collapse: collapse; font-size: 12px; min-width: 50%; }
+.msg-body.md th, .msg-body.md td {
+  border: 1px solid var(--border-2);
+  padding: 5px 10px;
+  text-align: left;
+}
+.msg-body.md th { background: var(--bg-3); color: var(--amber-bright); font-weight: 600; }
+.msg-body.md tbody tr:nth-child(even) { background: var(--bg-3); }
+
+/* cursore di typing con contenuto a blocchi */
+.msg-body.md.typing-cursor::after { content: none; }
+.msg-body.md.typing-cursor > :last-child::after {
+  content: '▊';
+  animation: blink .6s step-end infinite;
+  color: var(--amber);
+}
+.msg-body.md.typing-cursor > pre:last-child::after { padding: 0 12px 8px; display: block; }
+
+
+/* ── Combobox modelli (dropdown editabile) ──────────────────────── */
+.combo { position: relative; display: flex; }
+.combo input[type="text"] { flex: 1; padding-right: 34px; }
+.combo-btn {
+  position: absolute;
+  right: 1px; top: 1px; bottom: 1px;
+  width: 30px;
+  background: none;
+  border: none;
+  border-left: 1px solid var(--border);
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 12px;
+}
+.combo-btn:hover { color: var(--amber); }
+.combo.open .combo-btn { color: var(--amber); }
+.combo.open input[type="text"] { border-color: var(--amber); }
+
+.combo-list {
+  display: none;
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0; right: 0;
+  z-index: 50;
+  max-height: 280px;
+  overflow-y: auto;
+  background: var(--bg-3);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgba(0,0,0,.45);
+}
+.combo.open .combo-list { display: block; }
+.combo-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 12px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+.combo-item:hover, .combo-item.active { background: var(--amber-glow); color: var(--amber-bright); }
+.combo-item.selected { border-left: 2px solid var(--amber); padding-left: 10px; }
+.combo-item .combo-meta { color: var(--muted-2); font-size: 10px; white-space: nowrap; }
+.combo-status {
+  padding: 8px 12px;
+  font-size: 11px;
+  color: var(--muted-2);
+  border-bottom: 1px solid var(--border);
+}
+.combo-status.err { color: var(--red); }
+.combo-empty { padding: 8px 12px; font-size: 11px; color: var(--muted-2); }

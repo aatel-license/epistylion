@@ -136,8 +136,8 @@ def _mcp_tool_to_openai(
 
     # inputSchema è già un dict JSON Schema (o None)
     parameters: dict[str, Any]
-    if tool.inputSchema:
-        parameters = _clean_schema(dict(tool.inputSchema))
+    if tool.input_schema:
+        parameters = _clean_schema(dict(tool.input_schema))
     else:
         parameters = {"type": "object", "properties": {}}
 

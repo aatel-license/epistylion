@@ -17,10 +17,24 @@ const DEFAULT_CFG = {
   max_steps: 20,
 };
 
-let cfg = {
-  ...DEFAULT_CFG,
-  ...JSON.parse(localStorage.getItem("epistylion_cfg") || "{}"),
-};
+// ── DIAGNOSTIC LOGS (temporanei) ─────────────────────────────────
+console.log("[EPISTYLION] app.js caricato. readyState:", document.readyState);
+console.log("[EPISTYLION] location:", location.href);
+console.log(
+  "[EPISTYLION] style.css caricato?",
+  [...document.styleSheets].map((s) => s.href),
+);
+
+let cfg;
+try {
+  cfg = {
+    ...DEFAULT_CFG,
+    ...JSON.parse(localStorage.getItem("epistylion_cfg") || "{}"),
+  };
+} catch (e) {
+  console.error("[EPISTYLION] localStorage 'epistylion_cfg' CORROTTO:", e);
+  cfg = { ...DEFAULT_CFG };
+}
 
 function saveCfg() {
   localStorage.setItem("epistylion_cfg", JSON.stringify(cfg));
@@ -29,9 +43,18 @@ function saveCfg() {
 // ── Disabled tools ─────────────────────────────────────────────────
 // Persisted as a JSON array in localStorage; used to exclude tools
 // from the function-call array sent to the LLM on every request.
-let disabledTools = new Set(
-  JSON.parse(localStorage.getItem("epistylion_disabled_tools") || "[]"),
-);
+let disabledTools;
+try {
+  disabledTools = new Set(
+    JSON.parse(localStorage.getItem("epistylion_disabled_tools") || "[]"),
+  );
+} catch (e) {
+  console.error(
+    "[EPISTYLION] localStorage 'epistylion_disabled_tools' CORROTTO:",
+    e,
+  );
+  disabledTools = new Set();
+}
 function saveDisabledTools() {
   localStorage.setItem(
     "epistylion_disabled_tools",
@@ -70,6 +93,7 @@ function switchTab(id) {
     .forEach((t) => t.classList.toggle("active", t.id === `tab-${id}`));
   if (id === "metrics") loadMetrics();
   if (id === "tools") loadTools();
+  if (id === "chat") loadSkills();
 }
 
 function initTabs() {
@@ -261,11 +285,149 @@ function appendMsg(role, content, streaming = false, skillUsed = "") {
       : "";
   div.innerHTML = `
     <div class="msg-role">${labels[role] ?? role}${skillBadge}</div>
-    <div class="msg-body${streaming ? " typing-cursor" : ""}">${escHtml(content)}</div>
+    <div class="msg-body${role === "assistant" ? " md" : ""}${streaming ? " typing-cursor" : ""}">${role === "assistant" ? renderMd(content) : escHtml(content)}</div>
   `;
   wrap.appendChild(div);
   wrap.scrollTop = wrap.scrollHeight;
   return div.querySelector(".msg-body");
+}
+
+// ── Markdown renderer (vanilla, sicuro: tutto l'input viene escapato) ──
+function mdEsc(s) {
+  return String(s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function mdInline(s) {
+  const codes = [];
+  s = s.replace(/`([^`\n]+)`/g, (_, c) => {
+    codes.push(c);
+    return `\u0001${codes.length - 1}\u0001`;
+  });
+  s = s.replace(
+    /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,
+    '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>',
+  );
+  s = s.replace(/\*\*([^*\n]+)\*\*|__([^_\n]+)__/g, (m, a, b) => `<strong>${a || b}</strong>`);
+  s = s.replace(/(^|[^*])\*([^*\s][^*\n]*?)\*(?!\*)/g, "$1<em>$2</em>");
+  s = s.replace(/(^|[^\w])_([^_\s][^_\n]*?)_(?!\w)/g, "$1<em>$2</em>");
+  s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+  return s.replace(/\u0001(\d+)\u0001/g, (_, i) => `<code>${codes[i]}</code>`);
+}
+
+function mdList(items) {
+  let html = "";
+  const stack = [];
+  for (const it of items) {
+    while (stack.length && it.indent < stack[stack.length - 1].indent) {
+      html += `</li></${stack.pop().type}>`;
+    }
+    const top = stack[stack.length - 1];
+    if (!top || it.indent > top.indent) {
+      html += `<${it.type}><li>`;
+      stack.push({ indent: it.indent, type: it.type });
+    } else {
+      html += "</li><li>";
+    }
+    html += mdInline(it.text);
+  }
+  while (stack.length) html += `</li></${stack.pop().type}>`;
+  return html;
+}
+
+function mdTableCells(line) {
+  return line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+}
+
+function renderMd(src) {
+  const codeBlocks = [];
+  let text = String(src).replace(/\r\n/g, "\n");
+
+  // blocchi di codice (anche non ancora chiusi, durante lo streaming)
+  text = text.replace(/```([\w+#.-]*)[^\n]*\n([\s\S]*?)(```|$)/g, (_, lang, code) => {
+    codeBlocks.push(
+      `<pre class="md-code"><div class="md-code-head"><span>${mdEsc(lang || "code")}</span>` +
+        `<button type="button" class="md-copy">Copy</button></div>` +
+        `<code>${mdEsc(code.replace(/\n$/, ""))}</code></pre>`,
+    );
+    return `\n\u0000${codeBlocks.length - 1}\u0000\n`;
+  });
+
+  const lines = mdEsc(text).split("\n");
+  const out = [];
+  let para = [];
+  const flush = () => {
+    if (para.length) out.push(`<p>${para.map(mdInline).join("<br>")}</p>`);
+    para = [];
+  };
+
+  const listRe = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+  const sepRe = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+
+    if (!line.trim()) { flush(); continue; }
+
+    let m;
+    if ((m = line.match(/^\u0000(\d+)\u0000$/))) {
+      flush(); out.push(codeBlocks[m[1]]); continue;
+    }
+    if ((m = line.match(/^(#{1,6})\s+(.*)$/))) {
+      flush(); out.push(`<h${m[1].length}>${mdInline(m[2])}</h${m[1].length}>`); continue;
+    }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+      flush(); out.push("<hr>"); continue;
+    }
+    if (/^\s*&gt;/.test(line)) {
+      flush();
+      const q = [];
+      while (i < lines.length && /^\s*&gt;/.test(lines[i])) {
+        q.push(lines[i].replace(/^\s*&gt;\s?/, ""));
+        i++;
+      }
+      i--;
+      out.push(`<blockquote>${q.map(mdInline).join("<br>")}</blockquote>`);
+      continue;
+    }
+    if (line.includes("|") && i + 1 < lines.length && sepRe.test(lines[i + 1]) && lines[i + 1].includes("-")) {
+      flush();
+      const head = mdTableCells(line);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
+        rows.push(mdTableCells(lines[i]));
+        i++;
+      }
+      i--;
+      out.push(
+        `<div class="md-table-wrap"><table><thead><tr>${head.map((c) => `<th>${mdInline(c)}</th>`).join("")}</tr></thead>` +
+          `<tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${mdInline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`,
+      );
+      continue;
+    }
+    if ((m = line.match(listRe))) {
+      flush();
+      const items = [];
+      while (i < lines.length && (m = lines[i].match(listRe))) {
+        items.push({
+          indent: m[1].replace(/\t/g, "    ").length,
+          type: /\d/.test(m[2]) ? "ol" : "ul",
+          text: m[3],
+        });
+        i++;
+      }
+      i--;
+      out.push(mdList(items));
+      continue;
+    }
+    para.push(line);
+  }
+  flush();
+  return out.join("");
 }
 
 function escHtml(s) {
@@ -274,6 +436,78 @@ function escHtml(s) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/`([^`]+)`/g, "<code>$1</code>");
+}
+
+// ── Thought helpers ───────────────────────────────────────────────
+// Separa <think>…</think> (anche non chiuso, in streaming) dalla risposta.
+function splitThink(text) {
+  let thought = "";
+  let answer = String(text);
+  const re = /<think>([\s\S]*?)(<\/think>|$)/gi;
+  answer = answer.replace(re, (_, t) => {
+    thought += (thought ? "\n" : "") + t.trim();
+    return "";
+  });
+  return { thought, answer: answer.trim() };
+}
+
+// Crea (una sola volta) il blocco <details> del thought sopra il body.
+function ensureThoughtEl(bodyEl) {
+  const msg = bodyEl.parentElement;
+  let pre = msg.querySelector(".thought-body");
+  if (!pre) {
+    const d = document.createElement("details");
+    d.className = "thought";
+    d.innerHTML = "<summary>Thought</summary><div class=\"thought-body\"></div>";
+    msg.insertBefore(d, bodyEl);
+    pre = d.querySelector(".thought-body");
+  }
+  return pre;
+}
+
+function renderThought(bodyEl, thought) {
+  if (!thought || !el("show-thought-toggle").checked) return;
+  ensureThoughtEl(bodyEl).textContent = thought;
+}
+
+// ── Saved system prompts ──────────────────────────────────────────
+let savedPrompts = [];
+try {
+  savedPrompts = JSON.parse(localStorage.getItem("epistylion_prompts") || "[]");
+} catch {
+  savedPrompts = [];
+}
+function persistPrompts() {
+  localStorage.setItem("epistylion_prompts", JSON.stringify(savedPrompts));
+}
+function loadChatPrefs() {
+  try {
+    return JSON.parse(localStorage.getItem("epistylion_chatprefs") || "{}");
+  } catch {
+    return {};
+  }
+}
+function saveChatPrefs() {
+  localStorage.setItem(
+    "epistylion_chatprefs",
+    JSON.stringify({
+      prompt: el("prompt-select").value,
+      text: el("system-prompt").value,
+      think: el("think-level").value,
+      show: el("show-thought-toggle").checked,
+    }),
+  );
+}
+function renderPromptSelect(selected = "") {
+  const sel = el("prompt-select");
+  sel.innerHTML = '<option value="">— custom —</option>';
+  for (const p of savedPrompts) {
+    const o = document.createElement("option");
+    o.value = p.name;
+    o.textContent = p.name;
+    sel.appendChild(o);
+  }
+  sel.value = savedPrompts.some((p) => p.name === selected) ? selected : "";
 }
 
 async function sendChat() {
@@ -297,10 +531,20 @@ async function sendChat() {
   if (sysPrompt) messages.push({ role: "system", content: sysPrompt });
   messages.push(...chatHistory);
 
-  const payload = { model: cfg.model, messages, stream: useStream };
+  const payload = {
+    model: cfg.model,
+    messages,
+    stream: useStream,
+    max_steps: cfg.max_steps,
+  };
   if (activeSkill) payload.skill = activeSkill;
   // Always send current disabled set (empty array = no filter; server must handle both)
   payload.disabled_tools = [...disabledTools];
+  const think = el("think-level").value;
+  if (think) {
+    payload.reasoning_effort = think; // OpenAI-style
+    payload.reasoning = { effort: think }; // OpenRouter-style
+  }
   // Send current LLM base_url so server can update if it drifts from env var
   if (cfg.llm_url) payload.base_url = cfg.llm_url;
 
@@ -309,20 +553,47 @@ async function sendChat() {
   if (cfg.key) headers["X-Api-Key"] = cfg.key;
 
   try {
+    const chatUrl = cfg.url + "/v1/chat/completions";
+    console.log("[EPISTYLION] POST →", chatUrl);
+    console.log("[EPISTYLION] cfg.url =", JSON.stringify(cfg.url));
     if (useStream) {
-      const resp = await fetch(cfg.url + "/v1/chat/completions", {
+      const resp = await fetch(chatUrl, {
         method: "POST",
         headers,
         body,
       });
       if (!resp.ok) throw new Error(`${resp.status} ${resp.statusText}`);
 
-      const bodyEl = appendMsg("assistant", "", true, activeSkill);
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
-      let fullText = "",
+      let bodyEl = null,
+        fullText = "",
+        fullThought = "",
+        histAnswer = "",
         buf = "";
 
+      const startBubble = () => {
+        bodyEl = appendMsg("assistant", "", true, activeSkill);
+        fullText = "";
+        fullThought = "";
+      };
+      const endBubble = () => {
+        if (!bodyEl) return;
+        bodyEl.classList.remove("typing-cursor");
+        const { thought, answer } = splitThink(fullText);
+        if (answer) histAnswer += (histAnswer ? "\n\n" : "") + answer;
+        if (!answer && !thought && !fullThought) bodyEl.parentElement.remove();
+        bodyEl = null;
+      };
+      const paint = () => {
+        const { thought, answer } = splitThink(fullText);
+        bodyEl.innerHTML = renderMd(answer);
+        bodyEl.classList.add("typing-cursor");
+        renderThought(bodyEl, [fullThought, thought].filter(Boolean).join("\n"));
+        el("chat-messages").scrollTop = 99999;
+      };
+
+      startBubble();
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -335,16 +606,33 @@ async function sendChat() {
           if (data === "[DONE]") break;
           try {
             const chunk = JSON.parse(data);
-            const delta = chunk.choices?.[0]?.delta?.content || "";
-            fullText += delta;
-            bodyEl.innerHTML = escHtml(fullText);
-            bodyEl.classList.add("typing-cursor");
-            el("chat-messages").scrollTop = 99999;
-          } catch {}
+            if (chunk.error) throw new Error(chunk.error.message);
+            if (chunk._mcp_tool) {
+              // un tool è stato eseguito: chiudo la bolla, mostro il tool
+              endBubble();
+              const t = chunk._mcp_tool;
+              appendMsg(
+                "tool",
+                `${t.tool}(${JSON.stringify(t.args).slice(0, 120)}) → ${String(t.result).slice(0, 200)}`,
+              );
+              continue;
+            }
+            const d = chunk.choices?.[0]?.delta || {};
+            const txt = d.content || "";
+            const th = d.reasoning_content || d.reasoning || "";
+            if (!txt && !th) continue;
+            if (!bodyEl) startBubble();
+            fullText += txt;
+            fullThought += th;
+            paint();
+          } catch (err) {
+            if (err instanceof SyntaxError) continue;
+            throw err;
+          }
         }
       }
-      bodyEl.classList.remove("typing-cursor");
-      chatHistory.push({ role: "assistant", content: fullText });
+      endBubble();
+      if (histAnswer) chatHistory.push({ role: "assistant", content: histAnswer });
     } else {
       const resp = await fetch(cfg.url + "/v1/chat/completions", {
         method: "POST",
@@ -353,9 +641,16 @@ async function sendChat() {
       });
       const data = await resp.json();
       if (data.error) throw new Error(data.error.message);
-      const reply = data.choices?.[0]?.message?.content || "";
-      appendMsg("assistant", reply, false, activeSkill);
-      chatHistory.push({ role: "assistant", content: reply });
+      const m = data.choices?.[0]?.message || {};
+      const { thought, answer } = splitThink(m.content || "");
+      const bodyEl = appendMsg("assistant", answer, false, activeSkill);
+      renderThought(
+        bodyEl,
+        [m.reasoning_content || m.reasoning || data._reasoning, thought]
+          .filter(Boolean)
+          .join("\n"),
+      );
+      chatHistory.push({ role: "assistant", content: answer });
       if (data._mcp_tool_calls?.length) {
         for (const tc of data._mcp_tool_calls) {
           appendMsg(
@@ -390,7 +685,11 @@ async function loadSkills() {
       sel.appendChild(opt);
     }
     if (current && skills.includes(current)) sel.value = current;
-  } catch {
+    sel.title = skills.length
+      ? "Active skill"
+      : "Nessuna skill trovata sul server (cartella skills/ con */SKILL.md, o EPISTYLION_SKILLS_DIR)";
+  } catch (e) {
+    el("skill-select").title = `Skills non caricate: ${e.message}`;
     // /v1/skills not available yet — leave selector with only "none"
   }
 }
@@ -406,6 +705,61 @@ function initChat() {
     toast("Conversation cleared", "info", 1500);
   });
   loadSkills();
+
+  // pulsante Copy sui blocchi di codice
+  el("chat-messages").addEventListener("click", (e) => {
+    const btn = e.target.closest(".md-copy");
+    if (!btn) return;
+    const code = btn.closest("pre").querySelector("code").textContent;
+    navigator.clipboard.writeText(code).then(() => {
+      btn.textContent = "Copied";
+      setTimeout(() => (btn.textContent = "Copy"), 1200);
+    });
+  });
+
+  // system prompts salvabili + livello thought
+  const prefs = loadChatPrefs();
+  renderPromptSelect(prefs.prompt || "");
+  el("system-prompt").value = prefs.text || "";
+  el("think-level").value = prefs.think || "";
+  el("show-thought-toggle").checked = prefs.show !== false;
+
+  el("prompt-select").addEventListener("change", () => {
+    const p = savedPrompts.find((x) => x.name === el("prompt-select").value);
+    if (p) el("system-prompt").value = p.text;
+    saveChatPrefs();
+  });
+  el("system-prompt").addEventListener("input", saveChatPrefs);
+  el("think-level").addEventListener("change", saveChatPrefs);
+  el("show-thought-toggle").addEventListener("change", saveChatPrefs);
+
+  el("prompt-save-btn").addEventListener("click", () => {
+    const text = el("system-prompt").value.trim();
+    if (!text) return toast("Prompt vuoto", "err", 1800);
+    let name = el("prompt-select").value;
+    if (!name) {
+      name = (window.prompt("Nome del system prompt:") || "").trim();
+      if (!name) return;
+    }
+    const i = savedPrompts.findIndex((x) => x.name === name);
+    if (i >= 0) savedPrompts[i].text = text;
+    else savedPrompts.push({ name, text });
+    persistPrompts();
+    renderPromptSelect(name);
+    saveChatPrefs();
+    toast(`Prompt "${name}" salvato`, "info", 1500);
+  });
+
+  el("prompt-del-btn").addEventListener("click", () => {
+    const name = el("prompt-select").value;
+    if (!name) return toast("Seleziona un prompt salvato", "err", 1800);
+    if (!window.confirm(`Eliminare "${name}"?`)) return;
+    savedPrompts = savedPrompts.filter((x) => x.name !== name);
+    persistPrompts();
+    renderPromptSelect("");
+    saveChatPrefs();
+    toast("Prompt eliminato", "info", 1500);
+  });
 
   el("skill-select").addEventListener("change", () => {
     el("skill-select").classList.toggle(
@@ -845,7 +1199,173 @@ function _fillSettings() {
   el("cfg-refresh").value = cfg.refresh;
 }
 
+// ── Model combobox: dropdown editabile con lista dall'API ─────────
+let _llmModels = [];
+
+async function fetchLlmModels() {
+  const server = normalizeUrl(el("cfg-url").value);
+  if (!server) throw new Error("imposta prima il Server Base URL");
+  const headers = { "Content-Type": "application/json" };
+  const apiKey = el("cfg-key").value.trim();
+  if (apiKey) headers["X-Api-Key"] = apiKey;
+  const body = {};
+  const llmUrl = normalizeUrl(el("settings-llm-url").value);
+  if (llmUrl) body.base_url = llmUrl;
+  const llmKey = el("cfg-llm-key").value.trim();
+  if (llmKey) body.api_key = llmKey;
+  const res = await fetch(server + "/v1/llm/models", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.error) {
+    throw new Error(data.error?.message || `${res.status} ${res.statusText}`);
+  }
+  return data.models || [];
+}
+
+function initModelCombos() {
+  const combos = [...document.querySelectorAll(".combo")];
+  const closeAll = (except) =>
+    combos.forEach((c) => c !== except && c.classList.remove("open"));
+
+  document.addEventListener("mousedown", (e) => {
+    if (!e.target.closest(".combo")) closeAll();
+  });
+
+  for (const combo of combos) {
+    const input = combo.querySelector("input");
+    const btn = combo.querySelector(".combo-btn");
+    const list = combo.querySelector(".combo-list");
+    let status = "",
+      statusErr = false,
+      filtering = false,
+      active = -1,
+      reqId = 0;
+
+    const items = () => [...list.querySelectorAll(".combo-item")];
+
+    const choose = (id) => {
+      input.value = id;
+      filtering = false;
+      combo.classList.remove("open");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    const render = () => {
+      list.innerHTML = "";
+      if (status) {
+        const s = document.createElement("div");
+        s.className = "combo-status" + (statusErr ? " err" : "");
+        s.textContent = status;
+        list.appendChild(s);
+      }
+      const q = filtering ? input.value.trim().toLowerCase() : "";
+      const shown = _llmModels.filter(
+        (m) =>
+          !q ||
+          m.id.toLowerCase().includes(q) ||
+          (m.name || "").toLowerCase().includes(q),
+      );
+      for (const m of shown) {
+        const it = document.createElement("div");
+        it.className = "combo-item" + (m.id === input.value ? " selected" : "");
+        const left = document.createElement("span");
+        left.textContent = m.id;
+        it.appendChild(left);
+        if (m.context_length) {
+          const meta = document.createElement("span");
+          meta.className = "combo-meta";
+          meta.textContent = `${fmt(m.context_length)} ctx`;
+          it.appendChild(meta);
+        }
+        it.addEventListener("mousedown", (e) => e.preventDefault());
+        it.addEventListener("click", () => choose(m.id));
+        list.appendChild(it);
+      }
+      if (!shown.length && !statusErr && !status) {
+        const e = document.createElement("div");
+        e.className = "combo-empty";
+        e.textContent = q
+          ? "Nessun modello corrisponde — il testo scritto verrà usato così com'è"
+          : "Nessun modello restituito — scrivi il nome a mano";
+        list.appendChild(e);
+      }
+      active = -1;
+    };
+
+    // apre la lista e fa SEMPRE una chiamata API per aggiornarla
+    const open = async () => {
+      closeAll(combo);
+      combo.classList.add("open");
+      const id = ++reqId;
+      statusErr = false;
+      status = _llmModels.length ? "Aggiornamento…" : "Caricamento modelli…";
+      render();
+      try {
+        const models = await fetchLlmModels();
+        if (id !== reqId) return;
+        _llmModels = models;
+        status = "";
+      } catch (e) {
+        if (id !== reqId) return;
+        statusErr = true;
+        status = `Impossibile caricare i modelli: ${e.message} — puoi scrivere il nome a mano`;
+      }
+      render();
+    };
+
+    const isOpen = () => combo.classList.contains("open");
+
+    input.addEventListener("focus", () => {
+      filtering = false;
+      if (!isOpen()) open();
+    });
+    input.addEventListener("click", () => {
+      if (!isOpen()) {
+        filtering = false;
+        open();
+      }
+    });
+    input.addEventListener("input", () => {
+      filtering = true;
+      if (isOpen()) render();
+      else open();
+    });
+    input.addEventListener("blur", () => combo.classList.remove("open"));
+
+    btn.addEventListener("mousedown", (e) => e.preventDefault());
+    btn.addEventListener("click", () => {
+      if (isOpen()) combo.classList.remove("open");
+      else {
+        filtering = false;
+        input.focus();
+        if (!isOpen()) open();
+      }
+    });
+
+    input.addEventListener("keydown", (e) => {
+      const its = items();
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (!isOpen()) return open();
+        if (!its.length) return;
+        active = (active + (e.key === "ArrowDown" ? 1 : -1) + its.length) % its.length;
+        its.forEach((x, i) => x.classList.toggle("active", i === active));
+        its[active].scrollIntoView({ block: "nearest" });
+      } else if (e.key === "Enter" && isOpen() && active >= 0) {
+        e.preventDefault();
+        its[active].click();
+      } else if (e.key === "Escape") {
+        combo.classList.remove("open");
+      }
+    });
+  }
+}
+
 function initSettings() {
+  initModelCombos();
   _fillSettings();
 
   el("save-settings-btn").addEventListener("click", async () => {
@@ -882,6 +1402,7 @@ function initSettings() {
     setTimeout(() => msg.classList.add("hidden"), 2000);
     toast("Saved — connecting…", "ok", 2000);
     loadDashboard();
+    loadSkills();
     switchTab("dashboard");
   });
 
@@ -912,6 +1433,7 @@ function initSettings() {
 // ══════════════════════════════════════════════════════════════════
 
 document.addEventListener("DOMContentLoaded", () => {
+  console.log("[EPISTYLION] DOMContentLoaded — avvio init");
   initTabs();
   initSettings();
   initDashboard();

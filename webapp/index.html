@@ -141,14 +141,34 @@
       </header>
 
       <div id="chat-system-bar">
-        <span class="muted">System&nbsp;→</span>
-        <input id="system-prompt" type="text"
-               placeholder="Override system prompt (optional)" />
-        <div class="sys-bar-sep"></div>
-        <span class="muted">Skill&nbsp;→</span>
-        <select id="skill-select" title="Active skill">
-          <option value="">none</option>
-        </select>
+        <div class="bar-row">
+          <span class="muted">System&nbsp;→</span>
+          <select id="prompt-select" title="Saved system prompts">
+            <option value="">— custom —</option>
+          </select>
+          <button class="btn-ghost btn-xs" id="prompt-save-btn" title="Save current prompt">Save</button>
+          <button class="btn-ghost btn-xs" id="prompt-del-btn" title="Delete selected prompt">Del</button>
+          <div class="sys-bar-sep"></div>
+          <span class="muted">Think&nbsp;→</span>
+          <select id="think-level" title="Reasoning effort">
+            <option value="">default</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+          </select>
+          <label class="toggle-label">
+            <input type="checkbox" id="show-thought-toggle" checked />
+            <span class="toggle-track"></span>
+            Show thought
+          </label>
+          <div class="sys-bar-sep"></div>
+          <span class="muted">Skill&nbsp;→</span>
+          <select id="skill-select" title="Active skill">
+            <option value="">none</option>
+          </select>
+        </div>
+        <textarea id="system-prompt" rows="2"
+                  placeholder="System prompt (optional) — choose a saved one or write your own"></textarea>
       </div>
 
       <div id="chat-messages"></div>
@@ -280,8 +300,12 @@
           </div>
           <div class="field">
             <label for="cfg-llm-model">Model</label>
-            <input id="cfg-llm-model" type="text" placeholder="google/gemma-3-27b-it:free" />
-            <span class="field-hint">Model ID sent to the LLM backend</span>
+            <div class="combo">
+              <input id="cfg-llm-model" type="text" placeholder="google/gemma-3-27b-it:free" autocomplete="off" spellcheck="false" />
+              <button type="button" class="combo-btn" tabindex="-1" aria-label="Load models">▾</button>
+              <div class="combo-list"></div>
+            </div>
+            <span class="field-hint">Model ID sent to the LLM backend — click to load the list from the API, or type any name</span>
           </div>
           <div class="field">
             <label for="cfg-llm-key">LLM API Key <span class="field-opt">(optional)</span></label>
@@ -303,8 +327,12 @@
           <div class="settings-section-title">Agent</div>
           <div class="field">
             <label for="cfg-model">Model</label>
-            <input id="cfg-model" type="text" placeholder="same as LLM Backend model" />
-            <span class="field-hint">Passed as <code>model</code> in every completion request</span>
+            <div class="combo">
+              <input id="cfg-model" type="text" placeholder="same as LLM Backend model" autocomplete="off" spellcheck="false" />
+              <button type="button" class="combo-btn" tabindex="-1" aria-label="Load models">▾</button>
+              <div class="combo-list"></div>
+            </div>
+            <span class="field-hint">Passed as <code>model</code> in every completion request — click to load the list, or type any name</span>
           </div>
           <div class="field">
             <label for="cfg-refresh">Dashboard Auto‑refresh (seconds)</label>
