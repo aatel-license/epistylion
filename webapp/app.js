@@ -85,6 +85,7 @@ function toast(msg, type = "info", ms = 3000) {
 
 // ── Tabs ──────────────────────────────────────────────────────────
 function switchTab(id) {
+  localStorage.setItem("epistylion_tab", id);
   document
     .querySelectorAll(".nav-btn")
     .forEach((b) => b.classList.toggle("active", b.dataset.tab === id));
@@ -470,7 +471,82 @@ function renderThought(bodyEl, thought) {
   ensureThoughtEl(bodyEl).textContent = thought;
 }
 
-// ── Saved system prompts ──────────────────────────────────────────
+// ── Skill attive (chip, selezione multipla; l'ordine = priorità) ──
+let activeSkills = [];
+let knownSkills = null; // null = lista non ancora caricata
+
+function renderSkillChips() {
+  const box = el("skill-chips");
+  box.innerHTML = "";
+  box.classList.toggle("empty", !activeSkills.length);
+  activeSkills.forEach((name, i) => {
+    const chip = document.createElement("span");
+    const missing = knownSkills && !knownSkills.includes(name);
+    chip.className = "skill-chip" + (missing ? " missing" : "");
+    chip.title = missing
+      ? "Skill non trovata sul server"
+      : `Priorità ${i + 1} (la prima viene prima nel system prompt)`;
+    const n = document.createElement("span");
+    n.className = "chip-n";
+    n.textContent = i + 1;
+    const label = document.createElement("span");
+    label.textContent = name;
+    const x = document.createElement("button");
+    x.type = "button";
+    x.textContent = "✕";
+    x.title = "Rimuovi";
+    x.addEventListener("click", () => {
+      activeSkills = activeSkills.filter((s) => s !== name);
+      saveChatPrefs();
+      renderSkillChips();
+    });
+    chip.append(n, label, x);
+    box.appendChild(chip);
+  });
+  for (const o of el("skill-select").options) {
+    if (o.value) o.disabled = activeSkills.includes(o.value);
+  }
+}
+
+// ── System prompt: preset integrati + salvati ─────────────────────
+const BUILTIN_PROMPTS = [
+  {
+    key: "general",
+    name: "Assistente generale",
+    text: "Sei un assistente utile, preciso e onesto. Rispondi nella lingua dell'utente. Se non sei sicuro di qualcosa, dillo invece di inventare.",
+  },
+  {
+    key: "concise",
+    name: "Risposte concise",
+    text: "Rispondi nel modo più breve possibile, senza preamboli né riepiloghi. Usa elenchi solo se servono davvero.",
+  },
+  {
+    key: "explain",
+    name: "Spiegazioni passo-passo",
+    text: "Spiega i concetti in modo chiaro e progressivo: parti dall'idea di base, poi i dettagli, con esempi concreti. Verifica che ogni passaggio sia giustificato prima di passare al successivo.",
+  },
+  {
+    key: "dev",
+    name: "Sviluppatore senior",
+    text: "Sei un ingegnere software senior. Fornisci codice corretto e idiomatico, commentato solo dove serve. Indica sempre il linguaggio nei blocchi di codice, segnala edge case e problemi di sicurezza e proponi test quando utile.",
+  },
+  {
+    key: "reviewer",
+    name: "Code reviewer",
+    text: "Sei un revisore di codice rigoroso. Per ogni snippet elenca bug, rischi di sicurezza, problemi di performance e di leggibilità, in ordine di gravità, con una correzione concreta per ciascuno.",
+  },
+  {
+    key: "translator",
+    name: "Traduttore IT ⇄ EN",
+    text: "Sei un traduttore professionale italiano ⇄ inglese. Traduci fedelmente mantenendo tono, registro e formattazione. Restituisci solo la traduzione, senza commenti.",
+  },
+  {
+    key: "agent",
+    name: "Agente con tool MCP",
+    text: "Sei un agente con accesso a tool MCP. Per ogni richiesta pianifica i passi, usa i tool necessari uno dopo l'altro (anche più volte) finché il compito non è completo, verifica i risultati e solo alla fine rispondi con una sintesi. Se un tool fallisce, prova un approccio alternativo e spiega cosa è successo.",
+  },
+];
+
 let savedPrompts = [];
 try {
   savedPrompts = JSON.parse(localStorage.getItem("epistylion_prompts") || "[]");
@@ -480,6 +556,137 @@ try {
 function persistPrompts() {
   localStorage.setItem("epistylion_prompts", JSON.stringify(savedPrompts));
 }
+// valori del select: "b:<key>" = preset integrato, "u:<nome>" = salvato
+function normPromptValue(v) {
+  if (!v) return "";
+  return /^[bu]:/.test(v) ? v : "u:" + v; // migra il vecchio formato (solo nome)
+}
+function promptTextOf(v) {
+  if (v.startsWith("b:")) return BUILTIN_PROMPTS.find((p) => p.key === v.slice(2))?.text ?? null;
+  if (v.startsWith("u:")) return savedPrompts.find((p) => p.name === v.slice(2))?.text ?? null;
+  return null;
+}
+function renderPromptSelect(selected = "") {
+  const sel = el("prompt-select");
+  sel.innerHTML = '<option value="">— custom —</option>';
+  const addGroup = (label, items) => {
+    if (!items.length) return;
+    const g = document.createElement("optgroup");
+    g.label = label;
+    for (const [value, text] of items) {
+      const o = document.createElement("option");
+      o.value = value;
+      o.textContent = text;
+      g.appendChild(o);
+    }
+    sel.appendChild(g);
+  };
+  addGroup("Preset", BUILTIN_PROMPTS.map((p) => ["b:" + p.key, p.name]));
+  addGroup("Saved", savedPrompts.map((p) => ["u:" + p.name, p.name]));
+  sel.value = [...sel.options].some((o) => o.value === selected) ? selected : "";
+}
+
+// ── Parametri di sampling ─────────────────────────────────────────
+const PARAM_DEFS = [
+  { key: "temperature", label: "Temperature", min: 0, max: 2, step: 0.05 },
+  { key: "top_p", label: "Top-p", min: 0, max: 1, step: 0.05 },
+  { key: "top_k", label: "Top-k", min: 0, step: 1, int: true },
+  { key: "min_p", label: "Min-p", min: 0, max: 1, step: 0.01 },
+  { key: "max_tokens", label: "Max tokens", min: 1, step: 1, int: true },
+  { key: "frequency_penalty", label: "Freq. penalty", min: -2, max: 2, step: 0.1 },
+  { key: "presence_penalty", label: "Pres. penalty", min: -2, max: 2, step: 0.1 },
+  { key: "repetition_penalty", label: "Repeat penalty", min: 0, max: 2, step: 0.05 },
+  { key: "seed", label: "Seed", step: 1, int: true },
+  { key: "stop", label: "Stop (comma-sep.)", text: true },
+];
+const PARAM_PRESETS = {
+  Deterministic: { temperature: 0, top_p: 1, seed: 42 },
+  Precise: { temperature: 0.2, top_p: 0.9 },
+  Balanced: { temperature: 0.7, top_p: 0.95 },
+  Creative: { temperature: 1.1, top_p: 0.98, presence_penalty: 0.3 },
+};
+
+function buildParamsGrid() {
+  const grid = el("params-grid");
+  grid.innerHTML = "";
+  for (const d of PARAM_DEFS) {
+    const wrap = document.createElement("div");
+    wrap.className = "pfield";
+    const lab = document.createElement("label");
+    lab.htmlFor = `p-${d.key}`;
+    lab.textContent = d.label;
+    const inp = document.createElement("input");
+    inp.id = `p-${d.key}`;
+    inp.placeholder = "default";
+    inp.autocomplete = "off";
+    if (d.text) {
+      inp.type = "text";
+    } else {
+      inp.type = "number";
+      if (d.min !== undefined) inp.min = d.min;
+      if (d.max !== undefined) inp.max = d.max;
+      inp.step = d.step;
+    }
+    inp.addEventListener("input", () => {
+      el("param-preset").value = ""; // modifica manuale
+      updateParamsBadge();
+      saveChatPrefs();
+    });
+    wrap.append(lab, inp);
+    grid.appendChild(wrap);
+  }
+  const sel = el("param-preset");
+  sel.innerHTML = '<option value="">— manual —</option>';
+  for (const name of Object.keys(PARAM_PRESETS)) {
+    const o = document.createElement("option");
+    o.value = name;
+    o.textContent = name;
+    sel.appendChild(o);
+  }
+}
+
+function getParams() {
+  const out = {};
+  for (const d of PARAM_DEFS) {
+    const inp = document.getElementById(`p-${d.key}`);
+    if (!inp) continue;
+    const raw = inp.value.trim();
+    if (raw === "") continue;
+    if (d.text) {
+      const arr = raw.split(",").map((x) => x.trim()).filter(Boolean);
+      if (arr.length) out[d.key] = arr;
+      continue;
+    }
+    const n = Number(raw);
+    if (Number.isNaN(n)) continue;
+    out[d.key] = d.int ? Math.trunc(n) : n;
+  }
+  return out;
+}
+
+function setParams(obj) {
+  for (const d of PARAM_DEFS) {
+    const inp = document.getElementById(`p-${d.key}`);
+    if (!inp) continue;
+    const v = obj[d.key];
+    inp.value =
+      v === undefined || v === null ? "" : Array.isArray(v) ? v.join(", ") : String(v);
+  }
+}
+
+function updateParamsBadge() {
+  let n = 0;
+  for (const d of PARAM_DEFS) {
+    const inp = document.getElementById(`p-${d.key}`);
+    if (!inp) continue;
+    const set = inp.value.trim() !== "";
+    inp.closest(".pfield").classList.toggle("set", set);
+    if (set) n++;
+  }
+  el("params-toggle").textContent = n ? `⚙ Params (${n})` : "⚙ Params";
+}
+
+// ── Impostazioni chat: l'ultimo stato viene sempre ripreso ────────
 function loadChatPrefs() {
   try {
     return JSON.parse(localStorage.getItem("epistylion_chatprefs") || "{}");
@@ -487,27 +694,230 @@ function loadChatPrefs() {
     return {};
   }
 }
+function collectSettings() {
+  return {
+    prompt: el("prompt-select").value,
+    text: el("system-prompt").value,
+    think: el("think-level").value,
+    show: el("show-thought-toggle").checked,
+    skills: [...activeSkills],
+    params: getParams(),
+    ppreset: el("param-preset").value,
+  };
+}
 function saveChatPrefs() {
   localStorage.setItem(
     "epistylion_chatprefs",
     JSON.stringify({
-      prompt: el("prompt-select").value,
-      text: el("system-prompt").value,
-      think: el("think-level").value,
-      show: el("show-thought-toggle").checked,
+      ...collectSettings(),
+      popen: el("params-panel").classList.contains("open"),
     }),
   );
 }
-function renderPromptSelect(selected = "") {
-  const sel = el("prompt-select");
-  sel.innerHTML = '<option value="">— custom —</option>';
-  for (const p of savedPrompts) {
-    const o = document.createElement("option");
-    o.value = p.name;
-    o.textContent = p.name;
-    sel.appendChild(o);
+function applyChatSettings(s = {}) {
+  renderPromptSelect(normPromptValue(s.prompt));
+  el("system-prompt").value = s.text || "";
+  el("think-level").value = s.think || "";
+  el("show-thought-toggle").checked = s.show !== false;
+  activeSkills = Array.isArray(s.skills) ? [...s.skills] : [];
+  renderSkillChips();
+  setParams(s.params || {});
+  const pp = el("param-preset");
+  pp.value = s.ppreset || "";
+  if (pp.value !== (s.ppreset || "")) pp.value = "";
+  updateParamsBadge();
+  saveChatPrefs();
+}
+
+// ── Chat salvate su disco (JSON, via server) ──────────────────────
+let chatLog = []; // bolle mostrate: {role, content, thought?, skill?}
+let currentChat = newChatMeta();
+let chatsCache = [];
+let chatBusy = false;
+let saveWarned = false;
+
+function genChatId() {
+  return "c" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+}
+function newChatMeta() {
+  return { id: genChatId(), title: "", created: Date.now() / 1000 };
+}
+function logMsg(entry) {
+  chatLog.push(entry);
+}
+function addToolMsg(tool, args, result) {
+  const text = `${tool}(${JSON.stringify(args).slice(0, 120)}) → ${String(result).slice(0, 200)}`;
+  appendMsg("tool", text);
+  logMsg({ role: "tool", content: text });
+}
+
+async function saveCurrentChat() {
+  if (!cfg.url) return;
+  const firstUser = chatLog.find((e) => e.role === "user");
+  if (!firstUser) return;
+  if (!currentChat.title) {
+    currentChat.title = firstUser.content.replace(/\s+/g, " ").trim().slice(0, 48);
   }
-  sel.value = savedPrompts.some((p) => p.name === selected) ? selected : "";
+  try {
+    await apiFetch(`/v1/chats/${currentChat.id}`, {
+      method: "POST",
+      body: JSON.stringify({
+        ...currentChat,
+        settings: collectSettings(),
+        history: chatHistory,
+        log: chatLog,
+      }),
+    });
+    localStorage.setItem("epistylion_last_chat", currentChat.id);
+    saveWarned = false;
+    refreshChatList();
+  } catch (e) {
+    if (!saveWarned) {
+      toast(`Chat non salvata: ${e.message}`, "err", 4000);
+      saveWarned = true;
+    }
+  }
+}
+
+async function refreshChatList() {
+  if (!cfg.url) return;
+  try {
+    const data = await apiFetch("/v1/chats");
+    chatsCache = data.chats || [];
+  } catch {
+    chatsCache = [];
+  }
+  renderChatList();
+}
+
+function renderChatList() {
+  const box = el("chat-list");
+  box.innerHTML = "";
+  if (!chatsCache.length) {
+    const e = document.createElement("div");
+    e.className = "chat-empty";
+    e.textContent = "No saved chats";
+    box.appendChild(e);
+    return;
+  }
+  for (const c of chatsCache) {
+    const row = document.createElement("div");
+    row.className = "chat-item" + (c.id === currentChat.id ? " active" : "");
+    row.title = `${c.title}\n${c.messages} messaggi — doppio click sul titolo per rinominare`;
+
+    const meta = document.createElement("div");
+    meta.className = "chat-meta";
+    const t = document.createElement("span");
+    t.className = "chat-title";
+    t.textContent = c.title;
+    t.addEventListener("dblclick", (ev) => {
+      ev.stopPropagation();
+      renameChat(c);
+    });
+    const d = document.createElement("span");
+    d.className = "chat-date";
+    d.textContent = new Date(c.updated * 1000).toLocaleString([], {
+      day: "2-digit",
+      month: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    meta.append(t, d);
+
+    const del = document.createElement("button");
+    del.className = "chat-del";
+    del.type = "button";
+    del.title = "Elimina chat";
+    del.textContent = "✕";
+    del.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      deleteChat(c);
+    });
+
+    row.append(meta, del);
+    row.addEventListener("click", () => openChat(c.id));
+    box.appendChild(row);
+  }
+}
+
+function renderChatLog() {
+  el("chat-messages").innerHTML = "";
+  for (const e of chatLog) {
+    if (e.role === "assistant") {
+      const body = appendMsg("assistant", e.content || "", false, e.skill || "");
+      renderThought(body, e.thought);
+    } else {
+      appendMsg(e.role, e.content || "");
+    }
+  }
+}
+
+async function openChat(id, { switchToChat = true } = {}) {
+  if (chatBusy) return toast("Attendi la fine della risposta", "info", 1800);
+  try {
+    const c = await apiFetch(`/v1/chats/${id}`);
+    currentChat = { id: c.id, title: c.title || "", created: c.created };
+    chatLog = Array.isArray(c.log) ? c.log : [];
+    chatHistory = Array.isArray(c.history) ? c.history : [];
+    renderChatLog();
+    applyChatSettings(c.settings || {});
+    localStorage.setItem("epistylion_last_chat", c.id);
+    renderChatList();
+    if (switchToChat) switchTab("chat");
+  } catch (e) {
+    localStorage.removeItem("epistylion_last_chat");
+    toast(`Impossibile aprire la chat: ${e.message}`, "err", 3500);
+  }
+}
+
+function startNewChat() {
+  if (chatBusy) return toast("Attendi la fine della risposta", "info", 1800);
+  // la chat corrente è già salvata dopo ogni risposta
+  currentChat = newChatMeta();
+  chatLog = [];
+  chatHistory = [];
+  el("chat-messages").innerHTML = "";
+  localStorage.removeItem("epistylion_last_chat");
+  renderChatList();
+  el("chat-input").focus();
+}
+
+async function deleteChat(c) {
+  if (!window.confirm(`Eliminare la chat "${c.title}"?`)) return;
+  try {
+    await apiFetch(`/v1/chats/${c.id}`, { method: "DELETE" });
+    if (c.id === currentChat.id) startNewChat();
+    toast("Chat eliminata", "info", 1500);
+    refreshChatList();
+  } catch (e) {
+    toast(`Eliminazione fallita: ${e.message}`, "err", 3500);
+  }
+}
+
+async function renameChat(c) {
+  const title = (window.prompt("Nuovo titolo:", c.title) || "").trim();
+  if (!title || title === c.title) return;
+  try {
+    if (c.id === currentChat.id) {
+      currentChat.title = title;
+      await saveCurrentChat();
+    } else {
+      const full = await apiFetch(`/v1/chats/${c.id}`);
+      full.title = title;
+      await apiFetch(`/v1/chats/${c.id}`, {
+        method: "POST",
+        body: JSON.stringify(full),
+      });
+      refreshChatList();
+    }
+  } catch (e) {
+    toast(`Rinomina fallita: ${e.message}`, "err", 3500);
+  }
+}
+
+async function resumeLastChat() {
+  const id = localStorage.getItem("epistylion_last_chat");
+  if (id && cfg.url) await openChat(id, { switchToChat: false });
 }
 
 async function sendChat() {
@@ -518,14 +928,16 @@ async function sendChat() {
 
   const useStream = el("stream-toggle").checked;
   const sysPrompt = el("system-prompt").value.trim();
-  const activeSkill = el("skill-select").value;
+  const activeSkill = activeSkills.join(", ");
 
+  chatBusy = true;
   input.value = "";
   sendBtn.disabled = true;
   el("send-label").textContent = "Sending…";
 
   appendMsg("user", text);
   chatHistory.push({ role: "user", content: text });
+  logMsg({ role: "user", content: text });
 
   const messages = [];
   if (sysPrompt) messages.push({ role: "system", content: sysPrompt });
@@ -537,9 +949,10 @@ async function sendChat() {
     stream: useStream,
     max_steps: cfg.max_steps,
   };
-  if (activeSkill) payload.skill = activeSkill;
+  if (activeSkills.length) payload.skills = [...activeSkills];
   // Always send current disabled set (empty array = no filter; server must handle both)
   payload.disabled_tools = [...disabledTools];
+  Object.assign(payload, getParams()); // temperature, top_k, … (solo se valorizzati)
   const think = el("think-level").value;
   if (think) {
     payload.reasoning_effort = think; // OpenAI-style
@@ -581,8 +994,16 @@ async function sendChat() {
         if (!bodyEl) return;
         bodyEl.classList.remove("typing-cursor");
         const { thought, answer } = splitThink(fullText);
+        const allThought = [fullThought, thought].filter(Boolean).join("\n");
         if (answer) histAnswer += (histAnswer ? "\n\n" : "") + answer;
-        if (!answer && !thought && !fullThought) bodyEl.parentElement.remove();
+        if (!answer && !allThought) bodyEl.parentElement.remove();
+        else
+          logMsg({
+            role: "assistant",
+            content: answer,
+            thought: allThought,
+            skill: activeSkill,
+          });
         bodyEl = null;
       };
       const paint = () => {
@@ -611,10 +1032,7 @@ async function sendChat() {
               // un tool è stato eseguito: chiudo la bolla, mostro il tool
               endBubble();
               const t = chunk._mcp_tool;
-              appendMsg(
-                "tool",
-                `${t.tool}(${JSON.stringify(t.args).slice(0, 120)}) → ${String(t.result).slice(0, 200)}`,
-              );
+              addToolMsg(t.tool, t.args, t.result);
               continue;
             }
             const d = chunk.choices?.[0]?.delta || {};
@@ -644,28 +1062,24 @@ async function sendChat() {
       const m = data.choices?.[0]?.message || {};
       const { thought, answer } = splitThink(m.content || "");
       const bodyEl = appendMsg("assistant", answer, false, activeSkill);
-      renderThought(
-        bodyEl,
-        [m.reasoning_content || m.reasoning || data._reasoning, thought]
-          .filter(Boolean)
-          .join("\n"),
-      );
+      const allThought = [m.reasoning_content || m.reasoning || data._reasoning, thought]
+        .filter(Boolean)
+        .join("\n");
+      renderThought(bodyEl, allThought);
       chatHistory.push({ role: "assistant", content: answer });
+      logMsg({ role: "assistant", content: answer, thought: allThought, skill: activeSkill });
       if (data._mcp_tool_calls?.length) {
-        for (const tc of data._mcp_tool_calls) {
-          appendMsg(
-            "tool",
-            `${tc.tool}(${JSON.stringify(tc.args).slice(0, 120)}) → ${String(tc.result).slice(0, 200)}`,
-          );
-        }
+        for (const tc of data._mcp_tool_calls) addToolMsg(tc.tool, tc.args, tc.result);
       }
     }
   } catch (e) {
     appendMsg("error", e.message);
   } finally {
+    chatBusy = false;
     sendBtn.disabled = false;
     el("send-label").textContent = "Send";
     input.focus();
+    saveCurrentChat(); // salva la chat su disco dopo ogni risposta
   }
 }
 
@@ -673,24 +1087,22 @@ async function loadSkills() {
   try {
     const data = await apiFetch("/v1/skills");
     const skills = data.skills || [];
+    knownSkills = skills;
     const sel = el("skill-select");
-    // preserve current selection
-    const current = sel.value;
-    // rebuild options
-    sel.innerHTML = '<option value="">none</option>';
+    sel.innerHTML = '<option value="">+ add skill</option>';
     for (const name of skills) {
       const opt = document.createElement("option");
       opt.value = name;
       opt.textContent = name;
       sel.appendChild(opt);
     }
-    if (current && skills.includes(current)) sel.value = current;
+    sel.value = "";
     sel.title = skills.length
-      ? "Active skill"
+      ? "Add a skill"
       : "Nessuna skill trovata sul server (cartella skills/ con */SKILL.md, o EPISTYLION_SKILLS_DIR)";
+    renderSkillChips();
   } catch (e) {
     el("skill-select").title = `Skills non caricate: ${e.message}`;
-    // /v1/skills not available yet — leave selector with only "none"
   }
 }
 
@@ -699,10 +1111,10 @@ function initChat() {
   el("chat-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) sendChat();
   });
-  el("clear-chat-btn").addEventListener("click", () => {
-    chatHistory = [];
-    el("chat-messages").innerHTML = "";
-    toast("Conversation cleared", "info", 1500);
+  el("clear-chat-btn").addEventListener("click", startNewChat);
+  el("chat-new-btn").addEventListener("click", () => {
+    startNewChat();
+    switchTab("chat");
   });
   loadSkills();
 
@@ -717,16 +1129,16 @@ function initChat() {
     });
   });
 
-  // system prompts salvabili + livello thought
+  // riprende l'ultimo stato delle impostazioni chat
+  buildParamsGrid();
   const prefs = loadChatPrefs();
-  renderPromptSelect(prefs.prompt || "");
-  el("system-prompt").value = prefs.text || "";
-  el("think-level").value = prefs.think || "";
-  el("show-thought-toggle").checked = prefs.show !== false;
+  el("params-panel").classList.toggle("open", !!prefs.popen);
+  applyChatSettings(prefs);
 
+  // system prompt: preset + salvati
   el("prompt-select").addEventListener("change", () => {
-    const p = savedPrompts.find((x) => x.name === el("prompt-select").value);
-    if (p) el("system-prompt").value = p.text;
+    const t = promptTextOf(el("prompt-select").value);
+    if (t !== null) el("system-prompt").value = t;
     saveChatPrefs();
   });
   el("system-prompt").addEventListener("input", saveChatPrefs);
@@ -736,23 +1148,30 @@ function initChat() {
   el("prompt-save-btn").addEventListener("click", () => {
     const text = el("system-prompt").value.trim();
     if (!text) return toast("Prompt vuoto", "err", 1800);
-    let name = el("prompt-select").value;
+    const sel = el("prompt-select").value;
+    let name = sel.startsWith("u:") ? sel.slice(2) : "";
     if (!name) {
-      name = (window.prompt("Nome del system prompt:") || "").trim();
+      const base = sel.startsWith("b:")
+        ? BUILTIN_PROMPTS.find((p) => p.key === sel.slice(2))?.name
+        : "";
+      name = (window.prompt("Nome del system prompt:", base ? `${base} (copia)` : "") || "").trim();
       if (!name) return;
     }
     const i = savedPrompts.findIndex((x) => x.name === name);
     if (i >= 0) savedPrompts[i].text = text;
     else savedPrompts.push({ name, text });
     persistPrompts();
-    renderPromptSelect(name);
+    renderPromptSelect("u:" + name);
     saveChatPrefs();
     toast(`Prompt "${name}" salvato`, "info", 1500);
   });
 
   el("prompt-del-btn").addEventListener("click", () => {
-    const name = el("prompt-select").value;
-    if (!name) return toast("Seleziona un prompt salvato", "err", 1800);
+    const sel = el("prompt-select").value;
+    if (sel.startsWith("b:"))
+      return toast("I preset integrati non si possono eliminare", "info", 2200);
+    if (!sel.startsWith("u:")) return toast("Seleziona un prompt salvato", "err", 1800);
+    const name = sel.slice(2);
     if (!window.confirm(`Eliminare "${name}"?`)) return;
     savedPrompts = savedPrompts.filter((x) => x.name !== name);
     persistPrompts();
@@ -761,11 +1180,32 @@ function initChat() {
     toast("Prompt eliminato", "info", 1500);
   });
 
+  // parametri di sampling
+  el("params-toggle").addEventListener("click", () => {
+    el("params-panel").classList.toggle("open");
+    saveChatPrefs();
+  });
+  el("param-preset").addEventListener("change", () => {
+    const p = PARAM_PRESETS[el("param-preset").value];
+    if (p) setParams(p);
+    updateParamsBadge();
+    saveChatPrefs();
+  });
+  el("params-reset").addEventListener("click", () => {
+    setParams({});
+    el("param-preset").value = "";
+    updateParamsBadge();
+    saveChatPrefs();
+  });
+
   el("skill-select").addEventListener("change", () => {
-    el("skill-select").classList.toggle(
-      "has-skill",
-      !!el("skill-select").value,
-    );
+    const v = el("skill-select").value;
+    if (v && !activeSkills.includes(v)) {
+      activeSkills.push(v);
+      saveChatPrefs();
+    }
+    el("skill-select").value = "";
+    renderSkillChips();
   });
 }
 
@@ -1364,9 +1804,29 @@ function initModelCombos() {
   }
 }
 
+// Le modifiche non ancora salvate nelle Settings vengono ricordate
+const SETTINGS_FIELDS = [
+  "cfg-url", "cfg-key", "settings-llm-url", "cfg-llm-model",
+  "cfg-llm-key", "cfg-max-steps", "cfg-model", "cfg-refresh",
+];
+function saveSettingsDraft() {
+  const d = {};
+  for (const id of SETTINGS_FIELDS) d[id] = el(id).value;
+  localStorage.setItem("epistylion_settings_draft", JSON.stringify(d));
+}
+function applySettingsDraft() {
+  try {
+    const d = JSON.parse(localStorage.getItem("epistylion_settings_draft") || "null");
+    if (!d) return;
+    for (const id of SETTINGS_FIELDS) if (id in d) el(id).value = d[id];
+  } catch {}
+}
+
 function initSettings() {
   initModelCombos();
   _fillSettings();
+  applySettingsDraft();
+  el("tab-settings").addEventListener("input", saveSettingsDraft);
 
   el("save-settings-btn").addEventListener("click", async () => {
     cfg.url = normalizeUrl(el("cfg-url").value);
@@ -1380,6 +1840,7 @@ function initSettings() {
     cfg.model = el("cfg-model").value.trim() || cfg.llm_model || "";
     cfg.refresh = parseInt(el("cfg-refresh").value) || 10;
     saveCfg();
+    localStorage.removeItem("epistylion_settings_draft");
 
     el("status-url").textContent = cfg.url || "—";
 
@@ -1403,12 +1864,14 @@ function initSettings() {
     toast("Saved — connecting…", "ok", 2000);
     loadDashboard();
     loadSkills();
+    refreshChatList();
     switchTab("dashboard");
   });
 
   el("reset-settings-btn").addEventListener("click", () => {
     cfg = { ...DEFAULT_CFG };
     saveCfg();
+    localStorage.removeItem("epistylion_settings_draft");
     _fillSettings();
     toast("Reset to defaults", "info", 2000);
   });
@@ -1443,10 +1906,15 @@ document.addEventListener("DOMContentLoaded", () => {
 
   el("status-url").textContent = cfg.url || "—";
 
-  // Se non c'è URL configurata, vai dritto alle Settings
   if (!cfg.url) {
+    // Se non c'è URL configurata, vai dritto alle Settings
     switchTab("settings");
     el("cfg-url").focus();
+  } else {
+    // riprende l'ultima tab, la lista chat e l'ultima chat aperta
+    const last = localStorage.getItem("epistylion_tab");
+    if (last && document.getElementById(`tab-${last}`)) switchTab(last);
+    refreshChatList().then(resumeLastChat);
   }
 });
 

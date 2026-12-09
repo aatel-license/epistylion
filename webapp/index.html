@@ -41,6 +41,10 @@
         <span class="nav-icon">⬡</span>
         <span>Chat</span>
       </button>
+      <div id="chat-submenu">
+        <button id="chat-new-btn" class="sub-btn" title="Start a new chat">＋ New chat</button>
+        <div id="chat-list"></div>
+      </div>
       <button class="nav-btn" data-tab="tools">
         <span class="nav-icon">⬡</span>
         <span>Tools</span>
@@ -131,7 +135,7 @@
       <header class="tab-header">
         <h1>Chat</h1>
         <div class="header-actions">
-          <button class="btn-ghost" id="clear-chat-btn">Clear</button>
+          <button class="btn-ghost" id="clear-chat-btn" title="Save and start a new chat">New chat</button>
           <label class="toggle-label">
             <input type="checkbox" id="stream-toggle" checked />
             <span class="toggle-track"></span>
@@ -162,10 +166,22 @@
             Show thought
           </label>
           <div class="sys-bar-sep"></div>
+          <button class="btn-ghost btn-xs" id="params-toggle" title="Sampling parameters">⚙ Params</button>
+          <div class="sys-bar-sep"></div>
           <span class="muted">Skill&nbsp;→</span>
-          <select id="skill-select" title="Active skill">
-            <option value="">none</option>
+          <select id="skill-select" title="Add a skill">
+            <option value="">+ add skill</option>
           </select>
+        </div>
+        <div id="skill-chips" class="chips empty"></div>
+        <div id="params-panel" class="params-panel">
+          <div class="params-head">
+            <span class="muted">Preset&nbsp;→</span>
+            <select id="param-preset" title="Sampling presets"></select>
+            <button class="btn-ghost btn-xs" id="params-reset">Reset</button>
+            <span class="muted params-note">Empty field = backend default (not sent)</span>
+          </div>
+          <div id="params-grid"></div>
         </div>
         <textarea id="system-prompt" rows="2"
                   placeholder="System prompt (optional) — choose a saved one or write your own"></textarea>

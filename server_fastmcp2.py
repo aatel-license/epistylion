@@ -17,6 +17,8 @@ POST  /v1/llm/models   Elenco modelli del backend LLM ({base_url, api_key} opzio
 GET   /v1/tools        Tool in formato OpenAI
 GET   /v1/tools/state  Tool disabilitati (PATCH {"disabled": [...]} per cambiarli)
 GET   /v1/skills       Lista skill (cartella EPISTYLION_SKILLS_DIR o ./skills)
+GET   /v1/chats        Chat salvate su disco (JSON): elenco
+GET/POST/DELETE /v1/chats/{id}  Legge / salva (upsert) / elimina una chat
 PATCH /v1/config       No-op di compatibilità
 
 Variabili d'ambiente
@@ -28,6 +30,7 @@ EPISTYLION_CORS_ORIGINS  Origini CORS separate da virgola (default: *)
 EPISTYLION_RATE_LIMIT    Richieste/minuto per IP, 0=disabilitato (default: 0)
 EPISTYLION_HOST          Host di ascolto (default: 0.0.0.0)
 EPISTYLION_PORT          Porta di ascolto (default: 9000)
+EPISTYLION_CHATS_DIR     Cartella delle chat JSON (default: ./chats accanto a questo file)
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ import json
 import logging
 import math
 import os
+import re
 import statistics
 import time
 import uuid
@@ -415,6 +419,20 @@ async def _lifespan(server: FastMCP):
 # ── server + rotte REST ───────────────────────────────────────────────────────
 
 
+# ── chat salvate su disco (un file JSON per chat) ────────────────────────────
+_CHATS_DIR = Path(os.getenv("EPISTYLION_CHATS_DIR")
+                  or (Path(__file__).resolve().parent / "chats"))
+_CHAT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_CHAT_MAX_BYTES = 20 * 1024 * 1024
+
+
+def _chat_file(chat_id: str) -> Path | None:
+    """Percorso sicuro del file di una chat (None se l'id non è valido)."""
+    if not _CHAT_ID_RE.match(chat_id or ""):
+        return None
+    return _CHATS_DIR / f"{chat_id}.json"
+
+
 def _skills_registry() -> SkillRegistry:
     """Registry skill, riletto a ogni richiesta (nuove skill senza riavvio).
 
@@ -780,26 +798,37 @@ def build_server(config: BridgeConfig, use_qualified_names: bool = True) -> Fast
         stream = bool(body.get("stream", False))
         if stream:
             _metrics.stream_requests += 1
-        skill_name = str(body.get("skill") or "").strip()
-        if skill_name:
+        raw_skills = body.get("skills")
+        if raw_skills is None and body.get("skill"):
+            raw_skills = [body["skill"]]  # retrocompatibilità: singola skill
+        skill_names: list[str] = []
+        for x in raw_skills or []:
+            n = str(x).strip()
+            if n and n not in skill_names:
+                skill_names.append(n)
+        if skill_names:
             try:
                 reg = _skills_registry()
                 msgs = list(body.get("messages") or [])
-                if msgs and msgs[0].get("role") == "system":
-                    msgs[0] = {**msgs[0], "content": reg.apply(
-                        skill_name, base_system=str(msgs[0].get("content") or ""))}
+                has_sys = bool(msgs) and msgs[0].get("role") == "system"
+                system = str(msgs[0].get("content") or "") if has_sys else None
+                # dall'ultima alla prima: il risultato è  s1 --- s2 --- ... --- base
+                for n in reversed(skill_names):
+                    system = (reg.apply(n) if system is None
+                              else reg.apply(n, base_system=system))
+                if has_sys:
+                    msgs[0] = {**msgs[0], "content": system}
                 else:
-                    msgs.insert(0, {"role": "system",
-                                    "content": reg.apply(skill_name)})
+                    msgs.insert(0, {"role": "system", "content": system})
                 body["messages"] = msgs
-                logger.info("skill_applied", extra={"skill": skill_name})
+                logger.info("skills_applied", extra={"skills": skill_names})
             except FileNotFoundError as exc:
                 return JSONResponse(
                     {"error": {"message": str(exc),
                                "type": "invalid_request_error", "code": 404}},
                     status_code=404)
         max_steps = int(body.pop("max_steps", 0) or 20)
-        for k in ("disabled_tools", "base_url", "skill"):
+        for k in ("disabled_tools", "base_url", "skill", "skills"):
             body.pop(k, None)
 
         logger.info("llm_proxy_start", extra={
@@ -834,6 +863,84 @@ def build_server(config: BridgeConfig, use_qualified_names: bool = True) -> Fast
                 status_code=502,
             )
         return JSONResponse(data)
+
+    @server.custom_route("/v1/chats", methods=["GET", "OPTIONS"])
+    async def handle_chats_list(request: Request) -> Response:
+        """Elenco delle chat salvate (più recenti prima)."""
+        if request.method == "OPTIONS":
+            return Response(status_code=204)
+        items: list[dict[str, Any]] = []
+        if _CHATS_DIR.is_dir():
+            for f in _CHATS_DIR.glob("*.json"):
+                try:
+                    d = json.loads(f.read_text(encoding="utf-8"))
+                    items.append({
+                        "id": f.stem,
+                        "title": d.get("title") or f.stem,
+                        "created": d.get("created"),
+                        "updated": float(d.get("updated") or f.stat().st_mtime),
+                        "messages": len(d.get("log") or []),
+                    })
+                except Exception:
+                    continue  # file corrotto o non-chat: ignorato
+        items.sort(key=lambda x: x["updated"], reverse=True)
+        return JSONResponse({"chats": items, "dir": str(_CHATS_DIR)})
+
+    @server.custom_route("/v1/chats/{chat_id}", methods=["GET", "POST", "DELETE", "OPTIONS"])
+    async def handle_chat_item(request: Request) -> Response:
+        """GET legge, POST salva (upsert), DELETE elimina una chat."""
+        if request.method == "OPTIONS":
+            return Response(status_code=204)
+        chat_id = str(request.path_params.get("chat_id", ""))
+        path = _chat_file(chat_id)
+        if path is None:
+            return JSONResponse({"error": {"message": "id chat non valido"}},
+                                status_code=400)
+
+        if request.method == "GET":
+            if not path.is_file():
+                return JSONResponse({"error": {"message": "chat non trovata"}},
+                                    status_code=404)
+            try:
+                return JSONResponse(json.loads(path.read_text(encoding="utf-8")))
+            except Exception as exc:
+                return JSONResponse(
+                    {"error": {"message": f"file chat illeggibile: {exc}"}},
+                    status_code=500)
+
+        if request.method == "DELETE":
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                return JSONResponse({"error": {"message": str(exc)}},
+                                    status_code=500)
+            return JSONResponse({"deleted": chat_id})
+
+        # POST = upsert
+        raw = await request.body()
+        if len(raw) > _CHAT_MAX_BYTES:
+            return JSONResponse({"error": {"message": "chat troppo grande"}},
+                                status_code=413)
+        try:
+            data = json.loads(raw)
+        except Exception:
+            data = None
+        if not isinstance(data, dict):
+            return JSONResponse({"error": {"message": "body JSON non valido"}},
+                                status_code=400)
+        data["id"] = chat_id
+        data["updated"] = time.time()
+        data.setdefault("created", data["updated"])
+        try:
+            _CHATS_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2),
+                           encoding="utf-8")
+            tmp.replace(path)  # scrittura atomica
+        except OSError as exc:
+            return JSONResponse({"error": {"message": f"scrittura fallita: {exc}"}},
+                                status_code=500)
+        return JSONResponse({"saved": chat_id, "updated": data["updated"]})
 
     @server.custom_route("/v1/llm/models", methods=["POST", "OPTIONS"])
     async def handle_llm_models(request: Request) -> Response:
